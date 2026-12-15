@@ -1,3 +1,5 @@
+@blaze
+
 {{-- Thin progress meter. --}}
 @props(['value', 'tone' => 'gold'])
 

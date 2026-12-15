@@ -1,5 +1,4 @@
 import { Passkeys, PasskeyExistsError, UserCancelledError } from '@laravel/passkeys';
-import ApexCharts from 'apexcharts';
 import {
     amountPad,
     offlineEntry,
@@ -14,6 +13,12 @@ import {
     swipeRow,
 } from './native';
 import { csrfHeaders, pushSubscription, registerServiceWorker, setUpPullToRefresh, setUpQuickAddLinks, syncAppBadge } from './pwa';
+
+/**
+ * ApexCharts is ~500 kB: load it only when a page actually draws a chart, once.
+ */
+let apexChartsPromise = null;
+const loadApexCharts = () => (apexChartsPromise ??= import('apexcharts').then((module) => module.default));
 
 const formatMoney = (value, symbol) =>
     `${Number(value).toLocaleString('az-AZ', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} ${symbol}`;
@@ -163,6 +168,7 @@ document.addEventListener('alpine:init', () => {
     Alpine.data('apexChart', (options, symbol = null) => ({
         chart: null,
         observer: null,
+        renderId: 0,
 
         init() {
             this.render();
@@ -171,7 +177,15 @@ document.addEventListener('alpine:init', () => {
             this.observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
         },
 
-        render() {
+        async render() {
+            const renderId = ++this.renderId;
+            const ApexCharts = await loadApexCharts();
+
+            // A newer render (theme switch) or teardown happened while the library was loading.
+            if (renderId !== this.renderId) {
+                return;
+            }
+
             this.chart?.destroy();
 
             const dark = isDark();
@@ -207,6 +221,7 @@ document.addEventListener('alpine:init', () => {
         },
 
         destroy() {
+            this.renderId++;
             this.chart?.destroy();
             this.observer?.disconnect();
         },

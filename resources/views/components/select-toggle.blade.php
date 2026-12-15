@@ -1,3 +1,5 @@
+@blaze
+
 {{--
     Selection checkbox for the "sum selected" bar.
     $key must be unique on the page; $amount is signed minor units.

@@ -1,3 +1,5 @@
+@blaze
+
 @props(['change', 'inverse' => false])
 
 @if ($change !== null)

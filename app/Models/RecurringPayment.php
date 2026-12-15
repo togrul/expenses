@@ -89,7 +89,8 @@ class RecurringPayment extends Model
      */
     public function occurrences(): HasMany
     {
-        return $this->hasMany(RecurringOccurrence::class);
+        // Occurrences loaded through their payment know it without another query.
+        return $this->hasMany(RecurringOccurrence::class)->chaperone('recurringPayment');
     }
 
     /**

@@ -12,7 +12,10 @@ use Illuminate\Validation\ValidationException;
 
 class UpdateLoan
 {
-    public function __construct(public GenerateLoanSchedule $generateLoanSchedule) {}
+    public function __construct(
+        public GenerateLoanSchedule $generateLoanSchedule,
+        public RecordDebtDisbursement $recordDebtDisbursement,
+    ) {}
 
     /**
      * Descriptive fields can always change. Loan terms can change only while
@@ -41,6 +44,8 @@ class UpdateLoan
         }
 
         return DB::transaction(function () use ($debt, $data, $termsChanged): Debt {
+            $previousPrincipal = (int) $debt->principal;
+
             $debt->update([
                 'counterparty' => $data['counterparty'],
                 'title' => $data['title'] ?? null,
@@ -58,6 +63,8 @@ class UpdateLoan
             if ($termsChanged) {
                 $this->generateLoanSchedule->handle($debt, $data['first_due_on']);
             }
+
+            $this->recordDebtDisbursement->sync($debt, $previousPrincipal);
 
             return $debt;
         });

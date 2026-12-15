@@ -7,6 +7,7 @@ use App\Enums\DebtKind;
 use App\Enums\TransactionType;
 use App\Models\Debt;
 use App\Models\RecurringPayment;
+use App\Models\Transaction;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -31,6 +32,61 @@ class StatsService
         $expense = (int) ($sums[TransactionType::Expense->value] ?? 0);
 
         return ['income' => $income, 'expense' => $expense, 'net' => $income - $expense];
+    }
+
+    /**
+     * This month and the previous one, plus this month's debt flow, in a single query.
+     *
+     * @return array{current: array{income: int, expense: int, net: int}, previous: array{income: int, expense: int, net: int}, flow: array{in: int, out: int}}
+     */
+    public function monthOverview(User $user, CarbonImmutable $month): array
+    {
+        $start = $month->startOfMonth()->toDateString();
+        $debtSources = "'".implode("','", Transaction::DebtSourceTypes)."'";
+        $income = TransactionType::Income->value;
+        $expense = TransactionType::Expense->value;
+
+        $row = $user->transactions()
+            ->whereBetween('occurred_on', [$month->subMonthNoOverflow()->startOfMonth()->toDateString(), $month->endOfMonth()->toDateString()])
+            ->toBase()
+            ->selectRaw("
+                coalesce(sum(case when occurred_on >= ? and type = '{$income}' then amount else 0 end), 0) as income,
+                coalesce(sum(case when occurred_on >= ? and type = '{$expense}' then amount else 0 end), 0) as expense,
+                coalesce(sum(case when occurred_on < ? and type = '{$income}' then amount else 0 end), 0) as previous_income,
+                coalesce(sum(case when occurred_on < ? and type = '{$expense}' then amount else 0 end), 0) as previous_expense,
+                coalesce(sum(case when occurred_on >= ? and type = '{$income}' and source_type in ({$debtSources}) then amount else 0 end), 0) as debt_in,
+                coalesce(sum(case when occurred_on >= ? and type = '{$expense}' and source_type in ({$debtSources}) then amount else 0 end), 0) as debt_out
+            ", array_fill(0, 6, $start))
+            ->first();
+
+        $totals = fn (int $in, int $out): array => ['income' => $in, 'expense' => $out, 'net' => $in - $out];
+
+        return [
+            'current' => $totals((int) $row->income, (int) $row->expense),
+            'previous' => $totals((int) $row->previous_income, (int) $row->previous_expense),
+            'flow' => ['in' => (int) $row->debt_in, 'out' => (int) $row->debt_out],
+        ];
+    }
+
+    /**
+     * The part of income / expense that is debt money: borrowed or collected (in)
+     * and lent or repaid (out). It moves the balance but is not earnings or spending.
+     *
+     * @return array{in: int, out: int}
+     */
+    public function debtFlow(User $user, CarbonImmutable $from, CarbonImmutable $to): array
+    {
+        $sums = $user->transactions()
+            ->whereBetween('occurred_on', [$from->toDateString(), $to->toDateString()])
+            ->whereIn('source_type', Transaction::DebtSourceTypes)
+            ->groupBy('type')
+            ->selectRaw('type, sum(amount) as total')
+            ->pluck('total', 'type');
+
+        return [
+            'in' => (int) ($sums[TransactionType::Income->value] ?? 0),
+            'out' => (int) ($sums[TransactionType::Expense->value] ?? 0),
+        ];
     }
 
     /**
@@ -126,15 +182,16 @@ class StatsService
     }
 
     /**
-     * Totals over open debts I owe (optionally only personal debts or only loans).
+     * Totals over open debts I owe — or, with OwedToMe, money owed to me
+     * (optionally only personal debts or only loans).
      *
      * @return array{total: int, paid: int, remaining: int, percent: int, count: int}
      */
-    public function debtSummary(User $user, ?DebtKind $kind = null): array
+    public function debtSummary(User $user, ?DebtKind $kind = null, DebtDirection $direction = DebtDirection::IOwe): array
     {
         $debts = $user->debts()
             ->open()
-            ->where('direction', DebtDirection::IOwe)
+            ->where('direction', $direction)
             ->when($kind, fn ($query) => $query->where('kind', $kind))
             ->withPaidTotal()
             ->get();
@@ -187,6 +244,7 @@ class StatsService
         $today = CarbonImmutable::today()->toDateString();
 
         $debt = $user->debtPayments()
+            ->where('debts.direction', DebtDirection::IOwe)
             ->whereNull('debts.closed_at')
             ->whereNull('debt_payments.paid_at')
             ->where('debt_payments.due_on', '<', $today)
@@ -218,6 +276,7 @@ class StatsService
         $range = [$month->startOfMonth()->toDateString(), $month->endOfMonth()->toDateString()];
 
         $debt = $user->debtPayments()
+            ->where('debts.direction', DebtDirection::IOwe)
             ->whereBetween('debt_payments.due_on', $range)
             ->toBase()
             ->selectRaw('

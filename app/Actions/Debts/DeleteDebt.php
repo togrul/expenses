@@ -9,7 +9,8 @@ use Illuminate\Support\Facades\DB;
 class DeleteDebt
 {
     /**
-     * Soft delete the debt together with the expense transactions created from its payments.
+     * Soft delete the debt together with every transaction created from it:
+     * the money received / lent and the repayments.
      */
     public function handle(Debt $debt): void
     {
@@ -17,6 +18,8 @@ class DeleteDebt
             Transaction::query()
                 ->whereIn('id', $debt->payments()->whereNotNull('transaction_id')->select('transaction_id'))
                 ->delete();
+
+            $debt->disbursements()->delete();
 
             $debt->delete();
         });

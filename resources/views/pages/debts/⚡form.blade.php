@@ -5,6 +5,7 @@ use App\Actions\Debts\CreateLoan;
 use App\Actions\Debts\GenerateDebtSchedule;
 use App\Actions\Debts\UpdateDebt;
 use App\Actions\Debts\UpdateLoan;
+use App\Enums\DebtDirection;
 use App\Enums\DebtKind;
 use App\Enums\InterestMethod;
 use App\Enums\LoanScheduleType;
@@ -25,6 +26,10 @@ new #[Title('Borc')] class extends Component {
     public ?Debt $debt = null;
 
     public string $kind = 'personal';
+
+    public string $direction = 'i_owe';
+
+    public bool $recordDisbursement = true;
 
     public string $counterparty = '';
 
@@ -69,6 +74,7 @@ new #[Title('Borc')] class extends Component {
 
             $this->debt = $debt;
             $this->kind = $debt->kind->value;
+            $this->direction = $debt->direction->value;
             $this->counterparty = $debt->counterparty;
             $this->title = (string) $debt->title;
             $this->startedOn = (string) $debt->started_on?->toDateString();
@@ -96,6 +102,7 @@ new #[Title('Borc')] class extends Component {
 
         if (request()->routeIs('loans.*')) {
             $this->kind = DebtKind::Loan->value;
+            $this->recordDisbursement = false;
         } else {
             $this->startedOn = today()->toDateString();
         }
@@ -107,6 +114,14 @@ new #[Title('Borc')] class extends Component {
         if ($this->isLoan() && ! $this->debt && $this->startedOn === today()->toDateString()) {
             $this->startedOn = '';
         }
+
+        // Loans are usually entered long after the money was spent — don't add it to the balance by default.
+        $this->recordDisbursement = ! $this->isLoan();
+    }
+
+    public function isReceivable(): bool
+    {
+        return ! $this->isLoan() && $this->direction === DebtDirection::OwedToMe->value;
     }
 
     public function isLoan(): bool
@@ -130,6 +145,8 @@ new #[Title('Borc')] class extends Component {
             'startedOn' => ['nullable', 'date'],
             'dueOn' => ['nullable', 'date'],
             'note' => ['nullable', 'string', 'max:2000'],
+            'direction' => ['required', Rule::enum(DebtDirection::class)],
+            'recordDisbursement' => ['boolean'],
             'generateSchedule' => ['boolean'],
             'installments' => ['exclude_unless:generateSchedule,true', 'required', 'integer', 'min:1', 'max:360'],
             'firstDueOn' => ['exclude_unless:generateSchedule,true', 'nullable', 'date'],
@@ -148,6 +165,9 @@ new #[Title('Borc')] class extends Component {
             $debt = $updateDebt->handle($this->debt, $data);
             Flux::toast(variant: 'success', text: __('Borc yeniləndi.'));
         } else {
+            $data['direction'] = $validated['direction'];
+            $data['record_disbursement'] = (bool) $validated['recordDisbursement'];
+
             $debt = DB::transaction(function () use ($createDebt, $generateDebtSchedule, $data): Debt {
                 $debt = $createDebt->handle(Auth::user(), $data);
 
@@ -162,7 +182,15 @@ new #[Title('Borc')] class extends Component {
                 return $debt;
             });
 
-            Flux::toast(variant: 'success', text: __('Borc əlavə olundu.'));
+            Flux::toast(
+                variant: 'success',
+                heading: __('Borc əlavə olundu'),
+                text: match (true) {
+                    ! $data['record_disbursement'] => null,
+                    $debt->isReceivable() => __(':amount xərclərə “Verilən borc” kimi yazıldı', ['amount' => Money::format($debt->total_amount)]),
+                    default => __(':amount balansa “Alınan borc” kimi yazıldı', ['amount' => Money::format($debt->total_amount)]),
+                },
+            );
         }
 
         $this->redirect($debt->url(), navigate: true);
@@ -187,6 +215,7 @@ new #[Title('Borc')] class extends Component {
             'interestMethod' => ['required', Rule::enum(InterestMethod::class)],
             'paidMonths' => ['nullable', 'integer', 'min:0', 'lt:termMonths'],
             'recordPaidAsExpense' => ['boolean'],
+            'recordDisbursement' => ['boolean'],
         ]);
 
         $data = [
@@ -204,6 +233,7 @@ new #[Title('Borc')] class extends Component {
             'shift_weekends' => (bool) $validated['shiftWeekends'],
             'paid_months' => $this->debt ? 0 : (int) $validated['paidMonths'],
             'record_paid_as_expense' => (bool) $validated['recordPaidAsExpense'],
+            'record_disbursement' => ! $this->debt && (bool) $validated['recordDisbursement'],
         ];
 
         if ($this->debt) {
@@ -284,8 +314,41 @@ new #[Title('Borc')] class extends Component {
 
     <form wire:submit="save" class="space-y-6">
         <div class="card space-y-6 p-6 sm:p-7">
+            @if (! $this->isLoan())
+                @if ($debt)
+                    <div class="flex items-center gap-2 text-sm text-muted">
+                        <x-direction-badge :direction="$debt->direction" />
+                        <span class="text-xs text-faint">{{ __('İstiqamət yaradıldıqdan sonra dəyişmir.') }}</span>
+                    </div>
+                @else
+                    <div class="grid grid-cols-2 gap-2 rounded-2xl border border-line bg-surface-2/50 p-1.5" role="radiogroup" aria-label="{{ __('Borcun istiqaməti') }}">
+                        @foreach ([['i_owe', __('Borc aldım'), __('Mən borcluyam'), 'arrow-down-left'], ['owed_to_me', __('Borc verdim'), __('Mənə borcludurlar'), 'arrow-up-right']] as [$value, $label, $hint, $icon])
+                            <button
+                                type="button"
+                                role="radio"
+                                aria-checked="{{ $direction === $value ? 'true' : 'false' }}"
+                                wire:click="$set('direction', '{{ $value }}')"
+                                @class([
+                                    'flex cursor-pointer items-center gap-3 rounded-xl px-4 py-3 text-start transition duration-200',
+                                    'bg-surface shadow-sm ring-1 ring-gold/40' => $direction === $value,
+                                    'text-muted hover:bg-surface/60' => $direction !== $value,
+                                ])
+                            >
+                                <span @class(['flex size-9 shrink-0 items-center justify-center rounded-lg', 'bg-positive/10 text-positive' => $value === 'i_owe', 'bg-warning/10 text-warning' => $value === 'owed_to_me'])>
+                                    <flux:icon :name="$icon" variant="mini" />
+                                </span>
+                                <span class="min-w-0">
+                                    <span class="block text-sm font-semibold text-ink">{{ $label }}</span>
+                                    <span class="block truncate text-xs text-faint">{{ $hint }}</span>
+                                </span>
+                            </button>
+                        @endforeach
+                    </div>
+                @endif
+            @endif
+
             <div class="grid gap-5 sm:grid-cols-2">
-                <flux:input wire:model="counterparty" :label="$this->isLoan() ? __('Bank') : __('Kimə')" :placeholder="$this->isLoan() ? __('məs. Kapital Bank') : __('məs. Elvin')" required autofocus />
+                <flux:input wire:model="counterparty" :label="$this->isLoan() ? __('Bank') : ($this->isReceivable() ? __('Kimə') : __('Kimdən'))" :placeholder="$this->isLoan() ? __('məs. Kapital Bank') : __('məs. Elvin')" required autofocus />
                 <flux:input wire:model="title" :label="__('Başlıq')" :placeholder="$this->isLoan() ? __('məs. Nağd kredit') : __('məs. Telefon krediti')" />
             </div>
 
@@ -379,6 +442,30 @@ new #[Title('Borc')] class extends Component {
 
             <flux:textarea wire:model="note" :label="__('Qeyd')" rows="3" />
         </div>
+
+        @unless ($debt)
+            <div class="card p-6 sm:p-7">
+                <flux:switch
+                    wire:model.live="recordDisbursement"
+                    :label="match (true) {
+                        $this->isLoan() => __('Kredit məbləğini balansa gəlir kimi yaz'),
+                        $this->isReceivable() => __('Verdiyim pulu balansdan çıx'),
+                        default => __('Aldığım pulu balansa yaz'),
+                    }"
+                    :description="match (true) {
+                        $this->isLoan() => __('Məbləğ “Alınan borc” kateqoriyası ilə gəlirə düşür. Kredit köhnədirsə və pul artıq xərclənibsə, söndürün.'),
+                        $this->isReceivable() => __('Məbləğ “Verilən borc” kimi xərcə düşür. Sizə qaytarıldıqca hər ödəniş “Borc qaytarılması” kimi gəlirə yazılır.'),
+                        default => __('Məbləğ “Alınan borc” kimi gəlirə düşür və büdcənizə əlavə olunur. Qaytardıqca hər ödəniş “Borc ödənişi” kimi xərcə yazılır.'),
+                    }"
+                />
+                @if ($recordDisbursement)
+                    <div class="mt-4 flex items-start gap-2.5 rounded-xl bg-surface-2/70 px-4 py-3 text-xs text-muted">
+                        <flux:icon name="scale" variant="micro" class="mt-0.5 shrink-0 text-gold" />
+                        <span>{{ __('Borc pulu paneldə “o cümlədən borc” kimi ayrıca göstərilir — real qazanc və xərcinizi təhrif etmir. Borc tam qaytarılanda balansa təsiri sıfırlanır.') }}</span>
+                    </div>
+                @endif
+            </div>
+        @endunless
 
         @if (! $debt && ! $this->isLoan())
             <div class="card p-6 sm:p-7">

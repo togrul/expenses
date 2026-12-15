@@ -32,6 +32,7 @@ test('users cannot open another users debt', function (string $route) {
 test('new users get the default categories', function () {
     $user = User::factory()->create();
 
-    expect($user->categories()->count())->toBe(16)
-        ->and($user->categories()->where('system_key', 'debt_payment')->exists())->toBeTrue();
+    expect($user->categories()->count())->toBe(18)
+        ->and($user->categories()->whereNotNull('system_key')->pluck('system_key')->sort()->values()->all())
+        ->toBe(['debt_collection', 'debt_lent', 'debt_payment', 'debt_received']);
 });

@@ -3,6 +3,8 @@
 use App\Actions\Debts\AddAdHocDebtPayment;
 use App\Actions\Debts\DeleteDebt;
 use App\Actions\Debts\GenerateDebtSchedule;
+use App\Actions\Debts\IncreaseDebt;
+use App\Actions\Debts\RecordDebtDisbursement;
 use App\Actions\Debts\RecordDebtPaymentExpense;
 use App\Actions\Debts\UpdateDebtPayment;
 use App\Models\Debt;
@@ -41,6 +43,14 @@ new class extends Component {
 
     public string $scheduleFirstDueOn = '';
 
+    public string $increaseAmount = '';
+
+    public string $increaseOn = '';
+
+    public string $increaseNote = '';
+
+    public bool $increaseRecordTransaction = true;
+
     public function mount(Debt $debt): void
     {
         $this->authorize('view', $debt);
@@ -50,7 +60,7 @@ new class extends Component {
 
     public function render(): mixed
     {
-        $this->debt->load(['payments.transaction']);
+        $this->debt->load(['payments', 'disbursements']);
 
         return $this->view()->title($this->debt->counterparty);
     }
@@ -84,7 +94,54 @@ new class extends Component {
         $addAdHocDebtPayment->handle($this->debt, $amount, CarbonImmutable::parse($validated['adHocPaidOn']), $this->adHocCreateTransaction);
 
         Flux::modal('ad-hoc-payment')->close();
-        Flux::toast(variant: 'success', heading: __('Ödənildi'), text: Money::format($amount));
+        Flux::toast(variant: 'success', heading: $this->debt->isReceivable() ? __('Qəbul edildi') : __('Ödənildi'), text: Money::format($amount));
+        $this->debt->refresh();
+    }
+
+    public function openIncrease(): void
+    {
+        $this->resetValidation();
+        $this->increaseAmount = '';
+        $this->increaseOn = today()->toDateString();
+        $this->increaseNote = '';
+        $this->increaseRecordTransaction = true;
+        Flux::modal('increase-debt')->show();
+    }
+
+    public function increase(IncreaseDebt $increaseDebt): void
+    {
+        $this->authorize('update', $this->debt);
+
+        $validated = $this->validate([
+            'increaseAmount' => ['required', new MoneyAmount],
+            'increaseOn' => ['required', 'date'],
+            'increaseNote' => ['nullable', 'string', 'max:255'],
+            'increaseRecordTransaction' => ['boolean'],
+        ]);
+
+        $amount = Money::parse($validated['increaseAmount']);
+        $increaseDebt->handle($this->debt, $amount, CarbonImmutable::parse($validated['increaseOn']), $this->increaseRecordTransaction, $validated['increaseNote'] ?: null);
+
+        Flux::modal('increase-debt')->close();
+        Flux::toast(variant: 'success', heading: __('Borc artırıldı'), text: '+'.Money::format($amount));
+        $this->debt->refresh();
+    }
+
+    /**
+     * Write the original amount into the balance for a debt that was added without it.
+     */
+    public function recordDisbursement(RecordDebtDisbursement $recordDebtDisbursement): void
+    {
+        $this->authorize('update', $this->debt);
+
+        $transaction = $recordDebtDisbursement->initial($this->debt);
+
+        if ($transaction) {
+            Flux::toast(variant: 'success', text: $this->debt->isReceivable()
+                ? __(':amount xərclərə “Verilən borc” kimi yazıldı', ['amount' => Money::format($transaction->amount)])
+                : __(':amount balansa “Alınan borc” kimi yazıldı', ['amount' => Money::format($transaction->amount)]));
+        }
+
         $this->debt->refresh();
     }
 
@@ -129,7 +186,9 @@ new class extends Component {
             $created = $recordDebtPaymentExpense->forDebts([$this->debt]);
         }
 
-        Flux::toast(variant: 'success', text: trans_choice(':count ödəniş xərclərə yazıldı', $created, ['count' => $created]));
+        Flux::toast(variant: 'success', text: $this->debt->isReceivable()
+            ? trans_choice(':count ödəniş gəlirlərə yazıldı', $created, ['count' => $created])
+            : trans_choice(':count ödəniş xərclərə yazıldı', $created, ['count' => $created]));
         $this->debt->refresh();
     }
 
@@ -235,7 +294,10 @@ new class extends Component {
             <div>
                 <h1 class="text-2xl font-semibold tracking-tight text-ink">{{ $debt->counterparty }}</h1>
                 <div class="mt-1 flex items-center gap-2 text-sm text-muted">
-                    {{ $debt->title ?: __('Borc') }}
+                    {{ $debt->title ?: ($debt->isLoan() ? __('Kredit') : __('Borc')) }}
+                    @unless ($debt->isLoan())
+                        <x-direction-badge :direction="$debt->direction" />
+                    @endunless
                     <x-status-pill :status="$status" />
                 </div>
             </div>
@@ -260,12 +322,17 @@ new class extends Component {
                         <span class="text-faint">· {{ __('təxmini, bankın “qalıq”ı ilə müqayisə edin') }}</span>
                     </div>
                 @else
-                    <div class="eyebrow">{{ __('Qalıq borc') }}</div>
-                    <x-money :amount="$debt->remaining()" class="mt-2 block text-4xl font-semibold text-ink sm:text-5xl" />
+                    <div class="eyebrow">{{ $debt->isReceivable() ? __('Sizə qaytarılacaq') : __('Qalıq borc') }}</div>
+                    <x-money :amount="$debt->remaining()" @class(['mt-2 block text-4xl font-semibold sm:text-5xl', 'text-warning' => $debt->isReceivable(), 'text-ink' => ! $debt->isReceivable()]) />
                 @endif
             </div>
-            @if ($debt->remaining() > 0 && ! $debt->isLoan())
-                <flux:button variant="primary" icon="banknotes" wire:click="openAdHoc">{{ __('Ödəniş et') }}</flux:button>
+            @if (! $debt->isLoan())
+                <div class="flex flex-wrap gap-2">
+                    <flux:button variant="ghost" icon="plus" wire:click="openIncrease">{{ $debt->isReceivable() ? __('Yenə borc ver') : __('Yenə borc al') }}</flux:button>
+                    @if ($debt->remaining() > 0)
+                        <flux:button variant="primary" icon="banknotes" wire:click="openAdHoc">{{ $debt->isReceivable() ? __('Ödəniş alındı') : __('Ödəniş et') }}</flux:button>
+                    @endif
+                </div>
             @elseif ($debt->isLoan() && $loan['next_payment'])
                 <div class="text-end">
                     <div class="eyebrow">{{ __('Növbəti ödəniş') }}</div>
@@ -366,19 +433,51 @@ new class extends Component {
             </div>
         </section>
 
-        <aside>
+        <aside class="space-y-8">
+            @php($disbursed = (int) $debt->disbursements->sum('amount'))
+            <div>
+                <div class="mb-4 flex items-center justify-between gap-3">
+                    <h2 class="text-base font-semibold text-ink">{{ $debt->isReceivable() ? __('Verilən pul') : __('Alınan pul') }}</h2>
+                    @if ($debt->disbursements->isNotEmpty())
+                        <x-money :amount="$disbursed" class="text-sm font-semibold text-muted" />
+                    @endif
+                </div>
+                <div class="card p-2">
+                    @forelse ($debt->disbursements->sortBy('occurred_on') as $disbursement)
+                        <div wire:key="disbursement-{{ $disbursement->id }}" class="flex items-center gap-3 rounded-xl px-3 py-2.5">
+                            <span @class(['flex size-8 items-center justify-center rounded-full', 'bg-warning/10 text-warning' => $debt->isReceivable(), 'bg-positive/10 text-positive' => ! $debt->isReceivable()])>
+                                <flux:icon :name="$debt->isReceivable() ? 'arrow-up-right' : 'arrow-down-left'" variant="micro" />
+                            </span>
+                            <div class="min-w-0 flex-1">
+                                <div class="text-sm font-medium text-ink num">{{ \App\Support\Preferences::formatDate($disbursement->occurred_on) }}</div>
+                                <div class="truncate text-xs text-faint">{{ $debt->isReceivable() ? __('Xərclərə yazılıb') : __('Gəlirə yazılıb — büdcədə') }}</div>
+                            </div>
+                            <x-money :amount="$disbursement->amount" :type="$disbursement->type" signed class="text-sm font-semibold text-ink" />
+                        </div>
+                    @empty
+                        <div class="px-3 py-5 text-center">
+                            <p class="text-sm text-faint">{{ $debt->isReceivable() ? __('Verilən pul balansdan çıxılmayıb.') : __('Alınan pul balansa yazılmayıb.') }}</p>
+                            <flux:button size="xs" variant="primary" icon="plus" wire:click="recordDisbursement" class="mt-3">
+                                {{ $debt->isReceivable() ? __('Xərclərə yaz') : __('Balansa yaz') }} · {{ \App\Support\Money::format($debt->isLoan() ? (int) $debt->principal : $debt->total_amount) }}
+                            </flux:button>
+                        </div>
+                    @endforelse
+                </div>
+            </div>
+
+            <div>
             @php($unrecorded = $paidPayments->whereNull('transaction_id'))
             <div class="mb-4 flex items-center justify-between gap-3">
                 <h2 class="text-base font-semibold text-ink">{{ __('Ödəniş tarixçəsi') }}</h2>
                 @if ($unrecorded->isNotEmpty())
                     <flux:button size="xs" variant="primary" icon="plus" wire:click="recordExpense">
-                        {{ __('Hamısını xərclərə yaz (:n)', ['n' => $unrecorded->count()]) }}
+                        {{ $debt->isReceivable() ? __('Hamısını gəlirlərə yaz (:n)', ['n' => $unrecorded->count()]) : __('Hamısını xərclərə yaz (:n)', ['n' => $unrecorded->count()]) }}
                     </flux:button>
                 @endif
             </div>
             @if ($unrecorded->isNotEmpty())
                 <p class="mb-3 text-xs text-faint">
-                    {{ __(':n ödəniş xərclərə yazılmayıb', ['n' => $unrecorded->count()]) }} — <x-money :amount="(int) $unrecorded->sum('paid_amount')" class="font-medium text-muted" />.
+                    {{ $debt->isReceivable() ? __(':n ödəniş gəlirlərə yazılmayıb', ['n' => $unrecorded->count()]) : __(':n ödəniş xərclərə yazılmayıb', ['n' => $unrecorded->count()]) }} — <x-money :amount="(int) $unrecorded->sum('paid_amount')" class="font-medium text-muted" />.
                     {{ __('Yazılanda öz ödəniş tarixi ilə əməliyyatlara düşür.') }}
                 </p>
             @endif
@@ -390,10 +489,10 @@ new class extends Component {
                         </span>
                         <div class="min-w-0 flex-1">
                             <div class="text-sm font-medium text-ink num">{{ \App\Support\Preferences::formatDate($payment->paid_at) }}</div>
-                            @if ($payment->transaction)
-                                <div class="text-xs text-faint">{{ __('Xərclərə yazılıb') }}</div>
+                            @if ($payment->transaction_id)
+                                <div class="text-xs text-faint">{{ $debt->isReceivable() ? __('Gəlirlərə yazılıb') : __('Xərclərə yazılıb') }}</div>
                             @else
-                                <button type="button" wire:click="recordExpense({{ $payment->id }})" class="cursor-pointer text-xs font-medium text-gold hover:underline">{{ __('Xərclərə yaz') }}</button>
+                                <button type="button" wire:click="recordExpense({{ $payment->id }})" class="cursor-pointer text-xs font-medium text-gold hover:underline">{{ $debt->direction->ledgerLabel() }}</button>
                             @endif
                         </div>
                         <x-money :amount="(int) $payment->paid_amount" class="text-sm font-semibold text-ink" />
@@ -401,6 +500,7 @@ new class extends Component {
                 @empty
                     <div class="px-3 py-8 text-center text-sm text-faint">{{ __('Hələ ödəniş edilməyib') }}</div>
                 @endforelse
+            </div>
             </div>
         </aside>
     </div>
@@ -473,12 +573,12 @@ new class extends Component {
     <flux:modal name="ad-hoc-payment" class="sheet-on-mobile w-full max-w-sm">
         <form wire:submit="payAdHoc" class="space-y-5">
             <div>
-                <flux:heading size="lg">{{ __('Ödəniş et') }}</flux:heading>
+                <flux:heading size="lg">{{ $debt->isReceivable() ? __('Ödəniş alındı') : __('Ödəniş et') }}</flux:heading>
                 <flux:text class="mt-1">{{ __('Qalıq') }}: <x-money :amount="$debt->remaining()" /></flux:text>
             </div>
             <flux:input wire:model="adHocAmount" :label="__('Məbləğ')" inputmode="decimal" placeholder="0,00" autofocus />
             <flux:input wire:model="adHocPaidOn" type="date" :label="__('Ödəniş tarixi')" />
-            <flux:checkbox wire:model="adHocCreateTransaction" :label="__('Xərclərə də yaz')" />
+            <flux:checkbox wire:model="adHocCreateTransaction" :label="$debt->isReceivable() ? __('Gəlirlərə də yaz') : __('Xərclərə də yaz')" />
             <div class="flex justify-end gap-2">
                 <flux:modal.close><flux:button variant="ghost">{{ __('Ləğv et') }}</flux:button></flux:modal.close>
                 <flux:button type="submit" variant="primary" icon="check">{{ __('Ödənildi') }}</flux:button>
@@ -516,10 +616,28 @@ new class extends Component {
         </form>
     </flux:modal>
 
+    {{-- Borrow / lend more --}}
+    <flux:modal name="increase-debt" class="sheet-on-mobile w-full max-w-sm">
+        <form wire:submit="increase" class="space-y-5">
+            <div>
+                <flux:heading size="lg">{{ $debt->isReceivable() ? __('Yenə borc ver') : __('Yenə borc al') }}</flux:heading>
+                <flux:text class="mt-1">{{ __('Ümumi borc artacaq') }}: <x-money :amount="$debt->total_amount" /></flux:text>
+            </div>
+            <flux:input wire:model="increaseAmount" :label="__('Məbləğ')" inputmode="decimal" placeholder="0,00" autofocus />
+            <flux:input wire:model="increaseOn" type="date" :label="__('Tarix')" />
+            <flux:input wire:model="increaseNote" :label="__('Qeyd')" :description="__('İstəyə bağlı')" />
+            <flux:checkbox wire:model="increaseRecordTransaction" :label="$debt->isReceivable() ? __('Balansdan çıx (xərc kimi)') : __('Balansa yaz (gəlir kimi)')" />
+            <div class="flex justify-end gap-2">
+                <flux:modal.close><flux:button variant="ghost">{{ __('Ləğv et') }}</flux:button></flux:modal.close>
+                <flux:button type="submit" variant="primary" icon="plus">{{ __('Əlavə et') }}</flux:button>
+            </div>
+        </form>
+    </flux:modal>
+
     <flux:modal name="delete-debt" class="sheet-on-mobile w-full max-w-sm">
         <div class="space-y-5">
             <flux:heading size="lg">{{ __('Borc silinsin?') }}</flux:heading>
-            <flux:text>{{ __('Borc, onun hissələri və ondan yaranmış xərc əməliyyatları silinəcək.') }}</flux:text>
+            <flux:text>{{ __('Borc, onun hissələri və ondan yaranmış bütün əməliyyatlar (alınan/verilən pul və ödənişlər) silinəcək.') }}</flux:text>
             <div class="flex justify-end gap-2">
                 <flux:modal.close><flux:button variant="ghost">{{ __('Ləğv et') }}</flux:button></flux:modal.close>
                 <flux:button variant="danger" wire:click="delete">{{ __('Sil') }}</flux:button>

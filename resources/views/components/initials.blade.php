@@ -1,3 +1,5 @@
+@blaze
+
 {{-- Monogram avatar with a stable, name-derived tint. --}}
 @props(['name', 'size' => 'md'])
 

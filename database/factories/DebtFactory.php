@@ -26,4 +26,12 @@ class DebtFactory extends Factory
             'currency' => 'AZN',
         ];
     }
+
+    /**
+     * Money I lent: the counterparty owes me.
+     */
+    public function receivable(): static
+    {
+        return $this->state(['direction' => DebtDirection::OwedToMe]);
+    }
 }

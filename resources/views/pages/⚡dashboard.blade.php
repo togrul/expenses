@@ -45,13 +45,10 @@ new #[Title('Panel')] class extends Component {
         $user = Auth::user();
         $month = CarbonImmutable::today();
 
-        $current = $stats->monthTotals($user, $month);
-        $previous = $stats->monthTotals($user, $month->subMonthNoOverflow());
-
         return [
-            'current' => $current,
-            'previous' => $previous,
+            ...$stats->monthOverview($user, $month),
             'debt' => $stats->debtSummary($user, DebtKind::Personal),
+            'receivable' => $stats->debtSummary($user, DebtKind::Personal, DebtDirection::OwedToMe),
             'loan' => $stats->loanSummary($user),
             'due' => $stats->dueInMonth($user, $month),
             'overdue' => $stats->overdue($user),
@@ -165,11 +162,17 @@ new #[Title('Panel')] class extends Component {
                         <div class="flex items-center gap-2 text-xs text-muted"><span class="size-2 rounded-full bg-positive"></span>{{ __('Gəlir') }}</div>
                         <x-money :amount="$s['current']['income']" class="mt-2 block text-lg font-semibold text-ink" />
                         <div class="mt-1.5 text-[11px] text-faint"><x-change-badge :change="\App\Services\StatsService::change($s['current']['income'], $s['previous']['income'])" /></div>
+                        @if ($s['flow']['in'] > 0)
+                            <div class="mt-1.5 text-[11px] text-faint" title="{{ __('Alınan və sizə qaytarılan borclar — qazanc deyil') }}">{{ __('o cümlədən borc') }} <x-money :amount="$s['flow']['in']" class="font-medium text-muted" /></div>
+                        @endif
                     </div>
                     <div class="rounded-2xl border border-line bg-surface/70 p-4 backdrop-blur">
                         <div class="flex items-center gap-2 text-xs text-muted"><span class="size-2 rounded-full bg-gold"></span>{{ __('Xərc') }}</div>
                         <x-money :amount="$s['current']['expense']" class="mt-2 block text-lg font-semibold text-ink" />
                         <div class="mt-1.5 text-[11px] text-faint"><x-change-badge :change="\App\Services\StatsService::change($s['current']['expense'], $s['previous']['expense'])" inverse /></div>
+                        @if ($s['flow']['out'] > 0)
+                            <div class="mt-1.5 text-[11px] text-faint" title="{{ __('Borc ödənişləri və verilən borclar') }}">{{ __('o cümlədən borc') }} <x-money :amount="$s['flow']['out']" class="font-medium text-muted" /></div>
+                        @endif
                     </div>
                 </div>
             </div>
@@ -186,6 +189,9 @@ new #[Title('Panel')] class extends Component {
                     <x-meter :value="$s['debt']['percent']" />
                     <span class="shrink-0 text-[11px] text-muted num">{{ $s['debt']['percent'] }}%</span>
                 </div>
+                @if ($s['receivable']['count'] > 0)
+                    <div class="mt-2 text-[11px] text-muted">{{ __('Mənə qaytarılacaq') }} <x-money :amount="$s['receivable']['remaining']" class="font-semibold text-warning" /></div>
+                @endif
             </a>
             <a href="{{ route('loans.index') }}" wire:navigate.hover class="group flex-1 p-6 transition-colors hover:bg-surface-2/50">
                 <div class="flex items-center justify-between">

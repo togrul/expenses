@@ -25,6 +25,10 @@ new class extends Component {
     #[Url(as: 'q')]
     public string $search = '';
 
+    /** Personal debts only: all, i_owe or owed_to_me. */
+    #[Url(as: 'dir')]
+    public string $direction = 'all';
+
     public function mount(): void
     {
         $this->kind = request()->routeIs('loans.*') ? DebtKind::Loan->value : DebtKind::Personal->value;
@@ -46,10 +50,18 @@ new class extends Component {
     #[Computed]
     public function debts(): Collection
     {
+        // The default view (active, no search) is exactly the open set the summary already loaded.
+        if ($this->status === 'active' && trim($this->search) === '') {
+            return $this->openDebts
+                ->when($this->directionFilter(), fn (Collection $debts, DebtDirection $direction) => $debts->where('direction', $direction))
+                ->values();
+        }
+
         return Auth::user()->debts()
             ->where('kind', $this->kind)
             ->withPaidTotal()
             ->with('payments')
+            ->when($this->directionFilter(), fn ($query, DebtDirection $direction) => $query->where('direction', $direction))
             ->when($this->status === 'active', fn ($query) => $query->whereNull('closed_at'))
             ->when($this->status === 'closed', fn ($query) => $query->whereNotNull('closed_at'))
             ->when(trim($this->search) !== '', function ($query) {
@@ -59,6 +71,28 @@ new class extends Component {
             ->orderByRaw('closed_at is not null')
             ->latest()
             ->get();
+    }
+
+    /**
+     * Open debts of this section, newest first. Shared by the list and the summary.
+     *
+     * @return Collection<int, Debt>
+     */
+    #[Computed]
+    public function openDebts(): Collection
+    {
+        return Auth::user()->debts()
+            ->where('kind', $this->kind)
+            ->whereNull('closed_at')
+            ->withPaidTotal()
+            ->with('payments')
+            ->latest()
+            ->get();
+    }
+
+    public function directionFilter(): ?DebtDirection
+    {
+        return $this->isLoan() ? null : DebtDirection::tryFrom($this->direction);
     }
 
     /**
@@ -84,25 +118,20 @@ new class extends Component {
     {
         $created = $recordDebtPaymentExpense->forDebts(Auth::user()->debts()->where('kind', $this->kind)->get());
 
-        Flux::toast(variant: 'success', text: trans_choice(':count ödəniş xərclərə yazıldı', $created, ['count' => $created]));
+        Flux::toast(variant: 'success', text: trans_choice(':count ödəniş balansa yazıldı', $created, ['count' => $created]));
         unset($this->unrecorded);
     }
 
     /**
      * Summary over the open items of this section, independent of the search.
      *
-     * @return array{remaining: int, paid: int, total: int, count: int, principal_left: int, monthly: int, interest_paid: int, interest_left: int}
+     * @return array{remaining: int, paid: int, total: int, count: int, receivable: int, receivable_count: int, principal_left: int, monthly: int, interest_paid: int, interest_left: int}
      */
     #[Computed]
     public function totals(): array
     {
-        $open = Auth::user()->debts()
-            ->where('kind', $this->kind)
-            ->where('direction', DebtDirection::IOwe)
-            ->whereNull('closed_at')
-            ->withPaidTotal()
-            ->with('payments')
-            ->get();
+        $open = $this->openDebts->where('direction', DebtDirection::IOwe);
+        $receivables = $this->openDebts->where('direction', DebtDirection::OwedToMe);
 
         $loans = $this->isLoan() ? $open->map(fn (Debt $debt) => $debt->loanSummary()) : collect();
 
@@ -111,6 +140,8 @@ new class extends Component {
             'paid' => (int) $open->sum(fn (Debt $debt) => $debt->paidTotal()),
             'total' => (int) $open->sum('total_amount'),
             'count' => $open->count(),
+            'receivable' => (int) $receivables->sum(fn (Debt $debt) => $debt->remaining()),
+            'receivable_count' => $receivables->count(),
             'principal_left' => (int) $loans->sum('principal_left'),
             'monthly' => (int) $loans->sum('next_payment'),
             'interest_paid' => (int) $loans->sum('interest_paid'),
@@ -132,7 +163,7 @@ new class extends Component {
         </x-slot>
     </x-page-header>
 
-    @if ($this->totals['count'] > 0)
+    @if ($this->totals['count'] > 0 || $this->totals['receivable_count'] > 0)
         @php($percent = $this->totals['total'] > 0 ? (int) floor($this->totals['paid'] * 100 / $this->totals['total']) : 0)
 
         @if ($this->isLoan())
@@ -157,24 +188,26 @@ new class extends Component {
                 </div>
             </div>
         @else
+            @php($net = $this->totals['receivable'] - $this->totals['remaining'])
             <div class="card gold-glow mb-8 grid gap-6 p-6 sm:grid-cols-[1.4fr_1fr_1fr] sm:p-7">
                 <div>
-                    <div class="eyebrow">{{ __('Ümumi qalıq') }}</div>
+                    <div class="eyebrow">{{ __('Mənim borcum') }}</div>
                     <x-money :amount="$this->totals['remaining']" class="mt-2 block text-4xl font-semibold text-ink" />
                     <div class="mt-4 flex items-center gap-3">
                         <x-meter :value="$percent" class="max-w-xs" />
                         <span class="text-xs font-medium text-muted num">{{ $percent }}% {{ __('ödənilib') }}</span>
                     </div>
+                    <div class="mt-2 text-xs text-faint">{{ trans_choice(':count aktiv borc', $this->totals['count'], ['count' => $this->totals['count']]) }} · {{ __('ödənilib') }} <x-money :amount="$this->totals['paid']" class="text-positive" /></div>
                 </div>
                 <div class="sm:border-s sm:border-line sm:ps-6">
-                    <div class="eyebrow">{{ __('Ödənilib') }}</div>
-                    <x-money :amount="$this->totals['paid']" class="mt-2 block text-xl font-semibold text-positive" />
-                    <div class="mt-1 text-xs text-faint">{{ __('ümumi') }} <x-money :amount="$this->totals['total']" /></div>
+                    <div class="eyebrow">{{ __('Mənə qaytarılacaq') }}</div>
+                    <x-money :amount="$this->totals['receivable']" class="mt-2 block text-xl font-semibold text-warning" />
+                    <div class="mt-1 text-xs text-faint">{{ trans_choice(':count nəfər', $this->totals['receivable_count'], ['count' => $this->totals['receivable_count']]) }}</div>
                 </div>
                 <div class="sm:border-s sm:border-line sm:ps-6">
-                    <div class="eyebrow">{{ __('Aktiv borc') }}</div>
-                    <div class="mt-2 text-xl font-semibold text-ink num">{{ $this->totals['count'] }}</div>
-                    <div class="mt-1 text-xs text-faint">{{ __('Cəmləmək üçün kartları seçin') }}</div>
+                    <div class="eyebrow">{{ __('Xalis vəziyyət') }}</div>
+                    <x-money :amount="$net" @class(['mt-2 block text-xl font-semibold', 'text-positive' => $net >= 0, 'text-negative' => $net < 0]) />
+                    <div class="mt-1 text-xs text-faint">{{ $net >= 0 ? __('Sizə borclu olanlar çoxdur') : __('Borcunuz alacağınızdan çoxdur') }}</div>
                 </div>
             </div>
         @endif
@@ -185,17 +218,20 @@ new class extends Component {
             <div class="flex items-center gap-2.5 text-sm text-ink">
                 <flux:icon name="exclamation-triangle" variant="mini" class="text-gold" />
                 <span>
-                    {{ __(':n ödənilmiş ay xərclərə yazılmayıb', ['n' => $this->unrecorded['count']]) }}
+                    {{ $this->isLoan() ? __(':n ödənilmiş ay xərclərə yazılmayıb', ['n' => $this->unrecorded['count']]) : __(':n ödəniş balansa yazılmayıb', ['n' => $this->unrecorded['count']]) }}
                     · <x-money :amount="$this->unrecorded['amount']" class="font-semibold" />
                 </span>
             </div>
-            <flux:button size="sm" variant="primary" wire:click="recordAllExpenses">{{ __('Hamısını xərclərə yaz') }}</flux:button>
+            <flux:button size="sm" variant="primary" wire:click="recordAllExpenses">{{ $this->isLoan() ? __('Hamısını xərclərə yaz') : __('Hamısını balansa yaz') }}</flux:button>
         </div>
     @endif
 
     <div class="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div class="flex flex-wrap items-center gap-3">
             <x-segmented model="status" :value="$status" :options="['active' => __('Aktiv'), 'closed' => __('Bağlanmış'), 'all' => __('Hamısı')]" />
+            @unless ($this->isLoan())
+                <x-segmented model="direction" :value="$direction" :options="['all' => __('Hamısı'), 'i_owe' => __('Mənim borcum'), 'owed_to_me' => __('Mənə borclu')]" />
+            @endunless
             <x-search-input :placeholder="$this->isLoan() ? __('Bank, başlıq, qeyd…') : __('Ad, başlıq, qeyd…')" class="w-64" />
         </div>
         <x-select-all :entries="$this->debts->map(fn ($d) => ['debt-'.$d->id, $d->isLoan() ? $d->loanSummary()['principal_left'] : $d->remaining(), $d->counterparty])->values()->all()" />
@@ -235,7 +271,10 @@ new class extends Component {
                                 @if ($loan)
                                     <span class="rounded-md bg-gold-soft px-1.5 py-0.5 text-[10px] font-semibold text-gold num">{{ rtrim(rtrim((string) $debt->interest_rate, '0'), '.') }}%</span>
                                 @endif
-                                <span class="truncate">{{ $debt->title ?: ($loan ? __(':n ay', ['n' => $debt->term_months]) : __('Borc')) }}</span>
+                                @if ($debt->isReceivable())
+                                    <x-direction-badge :direction="$debt->direction" class="shrink-0" />
+                                @endif
+                                <span class="truncate">{{ $debt->title ?: ($loan ? __(':n ay', ['n' => $debt->term_months]) : ($debt->isReceivable() ? '' : __('Borc'))) }}</span>
                             </div>
                         </div>
                         <x-select-toggle :key="'debt-'.$debt->id" :amount="$headline" :label="$debt->counterparty" class="pointer-events-auto relative z-10 mt-0.5" />
@@ -243,8 +282,8 @@ new class extends Component {
 
                     <div class="pointer-events-none mt-6 flex items-end justify-between gap-4">
                         <div>
-                            <div class="eyebrow">{{ $loan ? __('Əsas borc qalığı') : __('Qalıq') }}</div>
-                            <x-money :amount="$headline" class="mt-1.5 block text-[1.75rem] font-semibold leading-none text-ink" />
+                            <div class="eyebrow">{{ $loan ? __('Əsas borc qalığı') : ($debt->isReceivable() ? __('Qaytarılacaq') : __('Qalıq')) }}</div>
+                            <x-money :amount="$headline" @class(['mt-1.5 block text-[1.75rem] font-semibold leading-none', 'text-warning' => $debt->isReceivable(), 'text-ink' => ! $debt->isReceivable()]) />
                         </div>
                         <x-status-pill :status="$debtStatus" />
                     </div>

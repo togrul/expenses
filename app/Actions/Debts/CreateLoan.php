@@ -17,13 +17,14 @@ class CreateLoan
     public function __construct(
         public GenerateLoanSchedule $generateLoanSchedule,
         public PayDebtPayment $payDebtPayment,
+        public RecordDebtDisbursement $recordDebtDisbursement,
     ) {}
 
     /**
      * Create a bank loan with its schedule. Installments already paid before the
      * loan was entered ($data['paid_months']) are marked paid on their due dates.
      *
-     * @param  array{counterparty: string, title?: string|null, principal: int, interest_rate: float, term_months: int, schedule_type: string, first_due_on: string, started_on?: string|null, note?: string|null, monthly_payment?: int|null, interest_method?: string|null, shift_weekends?: bool, paid_months?: int, record_paid_as_expense?: bool}  $data
+     * @param  array{counterparty: string, title?: string|null, principal: int, interest_rate: float, term_months: int, schedule_type: string, first_due_on: string, started_on?: string|null, note?: string|null, monthly_payment?: int|null, interest_method?: string|null, shift_weekends?: bool, paid_months?: int, record_paid_as_expense?: bool, record_disbursement?: bool}  $data
      */
     public function handle(User $user, array $data): Debt
     {
@@ -46,6 +47,14 @@ class CreateLoan
             ]);
 
             $this->generateLoanSchedule->handle($debt, $data['first_due_on']);
+
+            if ($data['record_disbursement'] ?? false) {
+                $this->recordDebtDisbursement->handle(
+                    $debt,
+                    (int) $data['principal'],
+                    CarbonImmutable::parse($data['started_on'] ?? today()),
+                );
+            }
 
             $paidMonths = min((int) ($data['paid_months'] ?? 0), (int) $data['term_months']);
 

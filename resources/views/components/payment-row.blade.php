@@ -1,3 +1,5 @@
+@blaze
+
 {{--
     A checklist row for a debt installment or recurring occurrence.
     The round checkbox opens the pay (or undo) dialog handled by <livewire:pay-modal />.

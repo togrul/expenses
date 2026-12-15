@@ -3,10 +3,13 @@
 namespace App\Actions\Debts;
 
 use App\Models\Debt;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class UpdateDebt
 {
+    public function __construct(public RecordDebtDisbursement $recordDebtDisbursement) {}
+
     /**
      * @param  array{counterparty: string, title?: string|null, total_amount: int, started_on?: string|null, due_on?: string|null, note?: string|null}  $data
      */
@@ -18,9 +21,14 @@ class UpdateDebt
             ]);
         }
 
-        $debt->update($data);
-        $debt->syncClosedState();
+        return DB::transaction(function () use ($debt, $data): Debt {
+            $previousAmount = $debt->total_amount;
 
-        return $debt;
+            $debt->update($data);
+            $this->recordDebtDisbursement->sync($debt, $previousAmount);
+            $debt->syncClosedState();
+
+            return $debt;
+        });
     }
 }

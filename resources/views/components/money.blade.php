@@ -1,3 +1,5 @@
+@blaze
+
 @props(['amount', 'currency' => null, 'signed' => false, 'type' => null])
 
 @php

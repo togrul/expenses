@@ -23,13 +23,15 @@ class CreateDefaultCategories
             ['name' => 'Əyləncə', 'color' => '#a855f7', 'icon' => 'film'],
             ['name' => 'Təhsil', 'color' => '#14b8a6', 'icon' => 'academic-cap'],
             ['name' => 'Borc ödənişi', 'color' => '#64748b', 'icon' => 'banknotes', 'system_key' => Category::DebtPaymentKey],
+            ['name' => 'Verilən borc', 'color' => '#f59e0b', 'icon' => 'arrow-up-right', 'system_key' => Category::DebtLentKey],
             ['name' => 'Digər', 'color' => '#71717a', 'icon' => 'ellipsis-horizontal'],
         ],
         'income' => [
             ['name' => 'Maaş', 'color' => '#22c55e', 'icon' => 'briefcase'],
             ['name' => 'Freelance', 'color' => '#10b981', 'icon' => 'computer-desktop'],
             ['name' => 'Bonus', 'color' => '#84cc16', 'icon' => 'gift'],
-            ['name' => 'Borc qaytarılması', 'color' => '#0ea5e9', 'icon' => 'arrow-uturn-left'],
+            ['name' => 'Alınan borc', 'color' => '#6366f1', 'icon' => 'arrow-down-left', 'system_key' => Category::DebtReceivedKey],
+            ['name' => 'Borc qaytarılması', 'color' => '#0ea5e9', 'icon' => 'arrow-uturn-left', 'system_key' => Category::DebtCollectionKey],
             ['name' => 'Digər', 'color' => '#71717a', 'icon' => 'ellipsis-horizontal'],
         ],
     ];
@@ -59,9 +61,38 @@ class CreateDefaultCategories
      */
     public static function debtPaymentCategory(User $user): Category
     {
-        return $user->categories()->firstOrCreate(
-            ['system_key' => Category::DebtPaymentKey],
-            ['type' => TransactionType::Expense, 'name' => 'Borc ödənişi', 'color' => '#64748b', 'icon' => 'banknotes'],
+        return self::systemCategory($user, Category::DebtPaymentKey);
+    }
+
+    /**
+     * A category owned by the app (debt flows). Looked up by its system key; a
+     * same-named category the user already has is adopted instead of duplicated.
+     */
+    public static function systemCategory(User $user, string $systemKey): Category
+    {
+        $existing = $user->categories()->where('system_key', $systemKey)->first();
+
+        if ($existing) {
+            return $existing;
+        }
+
+        $definition = collect(self::Defaults)
+            ->flatMap(fn (array $categories, string $type): array => array_map(fn (array $category): array => [...$category, 'type' => $type], $categories))
+            ->firstWhere('system_key', $systemKey);
+
+        if ($definition === null) {
+            throw new \InvalidArgumentException("Unknown system category [{$systemKey}].");
+        }
+
+        $category = $user->categories()->firstOrCreate(
+            ['type' => TransactionType::from($definition['type']), 'name' => $definition['name']],
+            ['color' => $definition['color'], 'icon' => $definition['icon'], 'system_key' => $systemKey],
         );
+
+        if ($category->system_key === null) {
+            $category->forceFill(['system_key' => $systemKey])->save();
+        }
+
+        return $category;
     }
 }

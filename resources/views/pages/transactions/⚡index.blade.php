@@ -3,6 +3,7 @@
 use App\Actions\Transactions\DeleteTransaction;
 use App\Enums\TransactionType;
 use App\Models\Category;
+use App\Models\Debt;
 use App\Models\DebtPayment;
 use App\Models\RecurringOccurrence;
 use App\Models\Transaction;
@@ -98,6 +99,7 @@ new #[Title('Əməliyyatlar')] class extends Component {
     {
         return $this->filters()->apply(Auth::user())
             ->with(['category', 'source' => fn (MorphTo $morphTo) => $morphTo->morphWith([
+                Debt::class => [],
                 DebtPayment::class => ['debt'],
                 RecurringOccurrence::class => ['recurringPayment'],
             ])])

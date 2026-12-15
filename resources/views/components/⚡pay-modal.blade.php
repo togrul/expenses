@@ -38,6 +38,9 @@ new class extends Component {
 
     public bool $isVariable = false;
 
+    /** Someone pays me back: the repayment is income, not an expense. */
+    public bool $isIncoming = false;
+
     public int $plannedAmount = 0;
 
     public int $maxAmount = 0;
@@ -56,10 +59,12 @@ new class extends Component {
         if ($item instanceof DebtPayment) {
             $this->title = $item->debt->counterparty.($item->debt->title ? ' — '.$item->debt->title : '');
             $this->isVariable = false;
+            $this->isIncoming = $item->debt->isReceivable();
             $this->maxAmount = $item->debt->remaining();
         } else {
             $this->title = $item->recurringPayment->name;
             $this->isVariable = $item->recurringPayment->is_variable;
+            $this->isIncoming = false;
             $this->maxAmount = 0;
         }
 
@@ -113,10 +118,12 @@ new class extends Component {
 
         Flux::toast(
             variant: 'success',
-            heading: __('Ödənildi'),
-            text: $this->createTransaction
-                ? __(':amount xərclərə yazıldı', ['amount' => Money::format($amount)])
-                : Money::format($amount),
+            heading: $this->isIncoming ? __('Qəbul edildi') : __('Ödənildi'),
+            text: match (true) {
+                ! $this->createTransaction => Money::format($amount),
+                $this->isIncoming => __(':amount gəlirlərə yazıldı', ['amount' => Money::format($amount)]),
+                default => __(':amount xərclərə yazıldı', ['amount' => Money::format($amount)]),
+            },
         );
 
         $this->dispatch('payment-updated');
@@ -158,7 +165,7 @@ new class extends Component {
     <flux:modal wire:model.self="showPay" class="sheet-on-mobile w-full max-w-sm">
         <form wire:submit="pay" class="space-y-5">
             <div>
-                <flux:heading size="lg">{{ __('Ödənişi təsdiqlə') }}</flux:heading>
+                <flux:heading size="lg">{{ $isIncoming ? __('Qaytarılan pulu təsdiqlə') : __('Ödənişi təsdiqlə') }}</flux:heading>
                 <flux:text class="mt-1">{{ $title }}</flux:text>
             </div>
 
@@ -169,7 +176,7 @@ new class extends Component {
 
             <flux:input wire:model="paidOn" type="date" :label="__('Ödəniş tarixi')" />
 
-            <flux:checkbox wire:model="createTransaction" :label="__('Xərclərə də yaz')" />
+            <flux:checkbox wire:model="createTransaction" :label="$isIncoming ? __('Gəlirlərə də yaz') : __('Xərclərə də yaz')" />
 
             <div class="flex justify-end gap-2">
                 <flux:modal.close>
@@ -185,7 +192,7 @@ new class extends Component {
             <div>
                 <flux:heading size="lg">{{ __('Ödənişi geri al?') }}</flux:heading>
                 <flux:text class="mt-2">
-                    {{ __(':title — :amount ödənişi ləğv ediləcək və bağlı xərc əməliyyatı silinəcək.', ['title' => $title, 'amount' => \App\Support\Money::format($plannedAmount)]) }}
+                    {{ __(':title — :amount ödənişi ləğv ediləcək və bağlı əməliyyat silinəcək.', ['title' => $title, 'amount' => \App\Support\Money::format($plannedAmount)]) }}
                 </flux:text>
             </div>
 

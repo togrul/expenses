@@ -32,7 +32,24 @@ class Category extends Model
     /** @use HasFactory<CategoryFactory> */
     use HasFactory;
 
+    /** Expense: repayment of money I owe. */
     public const string DebtPaymentKey = 'debt_payment';
+
+    /** Income: money I borrowed (a liability, not earnings). */
+    public const string DebtReceivedKey = 'debt_received';
+
+    /** Expense: money I lent to someone (a receivable, not spending). */
+    public const string DebtLentKey = 'debt_lent';
+
+    /** Income: money someone paid back to me. */
+    public const string DebtCollectionKey = 'debt_collection';
+
+    /**
+     * Keys of the categories used by automatically created debt transactions.
+     *
+     * @var list<string>
+     */
+    public const array DebtKeys = [self::DebtPaymentKey, self::DebtReceivedKey, self::DebtLentKey, self::DebtCollectionKey];
 
     /**
      * @var array<string, mixed>

@@ -1,3 +1,5 @@
+@blaze
+
 @props(['label', 'tone' => null, 'icon' => null, 'href' => null])
 
 @php

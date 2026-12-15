@@ -40,7 +40,7 @@ final readonly class UpcomingItem
             title: $debt->counterparty,
             subtitle: $debt->isLoan()
                 ? __('Kredit').' · '.__(':n / :total ay', ['n' => $payment->installment_number, 'total' => $debt->term_months])
-                : ($debt->title ?? __('Borc hissəsi')),
+                : ($debt->isReceivable() ? __('Sizə qaytarılacaq').($debt->title ? ' · '.$debt->title : '') : ($debt->title ?? __('Borc hissəsi'))),
             dueOn: $payment->due_on ? CarbonImmutable::parse($payment->due_on) : null,
             amount: $payment->amount,
             isPaid: $payment->isPaid(),

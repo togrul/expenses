@@ -1,3 +1,5 @@
+@blaze
+
 @props(['heading', 'subheading' => null, 'eyebrow' => null])
 
 <div class="mb-8 flex flex-wrap items-end justify-between gap-4">

@@ -28,7 +28,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property CarbonInterface|null $created_at
  * @property CarbonInterface|null $updated_at
  * @property-read Category|null $category
- * @property-read DebtPayment|RecurringOccurrence|null $source
+ * @property-read Debt|DebtPayment|RecurringOccurrence|null $source
  */
 #[Fillable(['type', 'amount', 'currency', 'category_id', 'occurred_on', 'note', 'source_type', 'source_id'])]
 class Transaction extends Model
@@ -80,6 +80,21 @@ class Transaction extends Model
     }
 
     /**
+     * Money borrowed, lent or repaid: it moves the balance but is not earnings or spending.
+     */
+    public function isDebtFlow(): bool
+    {
+        return in_array($this->source_type, self::DebtSourceTypes, true);
+    }
+
+    /**
+     * Morph aliases of the sources that make a transaction a debt flow.
+     *
+     * @var list<string>
+     */
+    public const array DebtSourceTypes = ['debt', 'debt_payment'];
+
+    /**
      * Short label describing the linked source, e.g. "Borc: Elvin".
      */
     public function sourceLabel(): ?string
@@ -87,7 +102,9 @@ class Transaction extends Model
         $source = $this->source;
 
         return match (true) {
-            $source instanceof DebtPayment => __('Borc').': '.$source->debt?->counterparty,
+            $source instanceof Debt => ($source->isLoan() ? __('Kredit') : ($source->isReceivable() ? __('Borc verildi') : __('Borc alındı'))).': '.$source->counterparty,
+            $source instanceof DebtPayment && $source->debt?->isReceivable() => __('Borc qaytarıldı').': '.$source->debt->counterparty,
+            $source instanceof DebtPayment => ($source->debt?->isLoan() ? __('Kredit') : __('Borc')).': '.$source->debt?->counterparty,
             $source instanceof RecurringOccurrence => __('Daimi').': '.$source->recurringPayment?->name,
             default => null,
         };
@@ -98,6 +115,7 @@ class Transaction extends Model
         $source = $this->source;
 
         return match (true) {
+            $source instanceof Debt => $source->trashed() ? null : $source->url(),
             $source instanceof DebtPayment => $source->debt->url(),
             $source instanceof RecurringOccurrence => route('recurring.index'),
             default => null,

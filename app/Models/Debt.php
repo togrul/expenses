@@ -20,6 +20,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
@@ -47,12 +48,21 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * @property CarbonInterface|null $updated_at
  * @property int|string|null $paid_total
  * @property-read Collection<int, DebtPayment> $payments
+ * @property-read Collection<int, Transaction> $disbursements
  */
 #[Fillable(['direction', 'kind', 'counterparty', 'title', 'total_amount', 'principal', 'interest_rate', 'term_months', 'schedule_type', 'monthly_payment', 'interest_method', 'shift_weekends', 'currency', 'started_on', 'due_on', 'note', 'closed_at'])]
 class Debt extends Model
 {
     /** @use HasFactory<DebtFactory> */
     use HasFactory, SoftDeletes;
+
+    /**
+     * Per-instance memo of derived values, keyed by the loaded payments collection
+     * so a reloaded relation never serves stale numbers.
+     *
+     * @var array<string, array{0: Collection<int, DebtPayment>, 1: mixed}>
+     */
+    private array $memo = [];
 
     /**
      * @var array<string, mixed>
@@ -97,7 +107,27 @@ class Debt extends Model
      */
     public function payments(): HasMany
     {
-        return $this->hasMany(DebtPayment::class);
+        // Payments loaded through a debt know their debt without another query.
+        return $this->hasMany(DebtPayment::class)->chaperone('debt');
+    }
+
+    /**
+     * Money that changed hands when the debt was created or increased:
+     * income when I borrowed, expense when I lent.
+     *
+     * @return MorphMany<Transaction, $this>
+     */
+    public function disbursements(): MorphMany
+    {
+        return $this->morphMany(Transaction::class, 'source');
+    }
+
+    /**
+     * Someone owes me (I lent the money).
+     */
+    public function isReceivable(): bool
+    {
+        return $this->direction === DebtDirection::OwedToMe;
     }
 
     /**
@@ -107,14 +137,36 @@ class Debt extends Model
      */
     public function sortedPayments(): Collection
     {
-        return $this->payments
+        return $this->remember('sorted', fn (): Collection => $this->payments
             ->sortBy([
                 fn (DebtPayment $a, DebtPayment $b): int => ($a->due_on === null) <=> ($b->due_on === null),
                 fn (DebtPayment $a, DebtPayment $b): int => ($a->due_on?->getTimestamp() ?? 0) <=> ($b->due_on?->getTimestamp() ?? 0),
                 fn (DebtPayment $a, DebtPayment $b): int => $a->sort_order <=> $b->sort_order,
                 fn (DebtPayment $a, DebtPayment $b): int => $a->id <=> $b->id,
             ])
-            ->values();
+            ->values());
+    }
+
+    /**
+     * Cache a value derived from the loaded payments for the life of this instance.
+     *
+     * @template T
+     *
+     * @param  callable(): T  $callback
+     * @return T
+     */
+    private function remember(string $key, callable $callback): mixed
+    {
+        $payments = $this->payments;
+
+        if (isset($this->memo[$key]) && $this->memo[$key][0] === $payments) {
+            return $this->memo[$key][1];
+        }
+
+        $value = $callback();
+        $this->memo[$key] = [$payments, $value];
+
+        return $value;
     }
 
     /**
@@ -149,6 +201,14 @@ class Debt extends Model
      * @return array{principal: int, interest_total: int, principal_paid: int, interest_paid: int, principal_left: int, interest_left: int, paid_count: int, count: int, next_payment: int|null, payoff: int, accrued: int, remaining_payments: int}
      */
     public function loanSummary(): array
+    {
+        return $this->remember('loan', fn (): array => $this->computeLoanSummary());
+    }
+
+    /**
+     * @return array{principal: int, interest_total: int, principal_paid: int, interest_paid: int, principal_left: int, interest_left: int, paid_count: int, count: int, next_payment: int|null, payoff: int, accrued: int, remaining_payments: int}
+     */
+    private function computeLoanSummary(): array
     {
         $payments = $this->payments;
         $paid = $payments->filter(fn (DebtPayment $payment): bool => $payment->isPaid());
@@ -278,6 +338,7 @@ class Debt extends Model
     {
         unset($this->attributes['paid_total']);
         $this->unsetRelation('payments');
+        $this->memo = [];
 
         $this->closed_at = $this->remaining() === 0 ? ($this->closed_at ?? now()) : null;
         $this->save();
